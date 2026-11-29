@@ -30,6 +30,9 @@ use std::thread::JoinHandle;
 use tauri::{AppHandle, Emitter};
 use tracing::{debug, error, info, warn};
 
+#[path = "capture_format.rs"]
+mod capture_format;
+
 /// 剪贴板监听服务
 #[derive(Clone)]
 pub struct ClipboardMonitor {
@@ -504,7 +507,24 @@ fn read_clipboard_content() -> Option<ClipboardContent> {
         Err(e) => debug!("Clipboard get_files failed: {}", e),
     }
 
-    // 尝试获取图片
+    // 富文本应用也会提供文字的位图预览，不能仅因存在图片就丢弃正文。
+    let mut html = ctx.get_html().ok().filter(|value| !value.is_empty());
+    let rtf = ctx.get_rich_text().ok().filter(|value| !value.is_empty());
+    let mut text = ctx.get_text().ok().filter(|value| !value.is_empty());
+    let prefer_image = capture_format::prefer_image(html.as_deref(), rtf.is_some(), text.is_some());
+    if !prefer_image {
+        if let Some(html) = html.take() {
+            return Some(ClipboardContent::Html { html, text: text.take() });
+        }
+        if let Some(rtf) = rtf {
+            return Some(ClipboardContent::Rtf { rtf, text: text.take() });
+        }
+        if let Some(text) = text.take() {
+            return Some(ClipboardContent::Text(text));
+        }
+    }
+
+    // 浏览器单图 HTML 和纯图片优先读取像素；失败后仍保留原始 HTML。
     match ctx.get_image() {
         Ok(img) => {
             let (width, height) = img.get_size();
@@ -525,30 +545,8 @@ fn read_clipboard_content() -> Option<ClipboardContent> {
         ),
     }
 
-    // 尝试获取 HTML
-    if ctx.has(clipboard_rs::ContentFormat::Html) {
-        match ctx.get_html() {
-            Ok(html) if !html.is_empty() => {
-                let text = ctx.get_text().ok().filter(|t| !t.is_empty());
-                debug!("Got HTML from clipboard: {} bytes", html.len());
-                return Some(ClipboardContent::Html { html, text });
-            }
-            Ok(_) => {}
-            Err(e) => debug!("Clipboard get_html failed: {}", e),
-        }
-    }
-
-    // 尝试获取 RTF 富文本
-    if ctx.has(clipboard_rs::ContentFormat::Rtf) {
-        match ctx.get_rich_text() {
-            Ok(rtf) if !rtf.is_empty() => {
-                let text = ctx.get_text().ok().filter(|t| !t.is_empty());
-                debug!("Got RTF from clipboard: {} bytes", rtf.len());
-                return Some(ClipboardContent::Rtf { rtf, text });
-            }
-            Ok(_) => {}
-            Err(e) => debug!("Clipboard get_rich_text failed: {}", e),
-        }
+    if let Some(html) = html {
+        return Some(ClipboardContent::Html { html, text });
     }
 
     // 尝试获取纯文本
