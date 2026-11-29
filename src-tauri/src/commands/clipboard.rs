@@ -179,7 +179,7 @@ fn build_context_snippet(
 pub fn simulate_paste(state: &AppState) -> Result<(), String> {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
-        KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_EXTENDEDKEY, VK_INSERT, VK_LWIN, VK_RWIN, VK_SHIFT,
+        KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_EXTENDEDKEY, VK_LWIN, VK_RWIN, VK_SHIFT,
         VK_LMENU, VK_RMENU, VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT,
     };
 
@@ -195,7 +195,7 @@ pub fn simulate_paste(state: &AppState) -> Result<(), String> {
                     wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(vk),
                     wScan: 0,
                     dwFlags: (if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) })
-                        | if vk == VK_INSERT.0 { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) },
+                        | if super::paste_keys::is_extended_key(vk) { KEYEVENTF_EXTENDEDKEY } else { KEYBD_EVENT_FLAGS(0) },
                     time: 0,
                     dwExtraInfo: 0,
                 },
