@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use super::deferred_task::DeferredTask;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{Emitter, Manager};
 
@@ -7,8 +8,8 @@ pub(crate) static TEXT_PREVIEW_UPDATE_SEQ: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 static IMAGE_PREVIEW_TOKEN: AtomicU64 = AtomicU64::new(0);
 static TEXT_PREVIEW_TOKEN: AtomicU64 = AtomicU64::new(0);
-static IMAGE_PREVIEW_DESTROY_SEQ: AtomicU64 = AtomicU64::new(0);
-static TEXT_PREVIEW_DESTROY_SEQ: AtomicU64 = AtomicU64::new(0);
+static IMAGE_PREVIEW_DESTROY_SEQ: std::sync::LazyLock<DeferredTask> = std::sync::LazyLock::new(DeferredTask::default);
+static TEXT_PREVIEW_DESTROY_SEQ: std::sync::LazyLock<DeferredTask> = std::sync::LazyLock::new(DeferredTask::default);
 const PREVIEW_DESTROY_DELAY: std::time::Duration = std::time::Duration::from_secs(15);
 
 fn ensure_hover_preview_allowed(app: &tauri::AppHandle) -> Result<(), String> {
@@ -51,19 +52,19 @@ fn invalidate_preview_token(slot: &AtomicU64, token: u64) {
 }
 
 #[inline]
-fn cancel_preview_destroy(slot: &AtomicU64) {
-    slot.fetch_add(1, Ordering::AcqRel);
+fn cancel_preview_destroy(slot: &DeferredTask) {
+    slot.cancel();
 }
 
-fn schedule_preview_destroy<R: tauri::Runtime>(app: tauri::AppHandle<R>, label: &'static str, slot: &'static AtomicU64) {
-    let seq = slot.fetch_add(1, Ordering::AcqRel) + 1;
-    tauri::async_runtime::spawn(async move {
+fn schedule_preview_destroy<R: tauri::Runtime>(app: tauri::AppHandle<R>, label: &'static str, slot: &'static DeferredTask) {
+    slot.replace(move |seq| async move {
         tokio::time::sleep(PREVIEW_DESTROY_DELAY).await;
+        if !slot.is_current(seq) { return; }
         let queue_guard = super::WINDOW_CREATION.clone().lock_owned().await;
         if crate::webview_runtime::ensure_runtime_current(&app).is_err() { return; }
         let _ = super::run_blocking("destroy_preview", move || {
-        let _queue_guard = queue_guard;
-            if slot.load(Ordering::Acquire) != seq { return Ok(()); }
+            let _queue_guard = queue_guard;
+            if !slot.is_current(seq) { return Ok(()); }
             if let Some(window) = app.get_webview_window(label)
                 && !window.is_visible().unwrap_or(false) {
                 let _ = window.close();

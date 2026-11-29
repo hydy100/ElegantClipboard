@@ -11,6 +11,7 @@ on:
 
 jobs:
   publish:
+    if: github.repository == 'Y-ASLant/ElegantClipboard'
     runs-on: windows-latest
     steps:
       - name: Determine version

@@ -530,9 +530,8 @@ fn read_clipboard_content() -> Option<ClipboardContent> {
             let (width, height) = img.get_size();
             debug!("Got image from clipboard: {}x{}", width, height);
 
-            match img.to_png() {
-                Ok(png_buffer) => {
-                    let bytes: Vec<u8> = png_buffer.get_bytes().to_vec();
+            match super::image_capture::CapturedImage::encode(&img) {
+                Ok(bytes) => {
                     debug!("Got PNG image: {} bytes", bytes.len());
                     return Some(ClipboardContent::Image(bytes));
                 }

@@ -198,10 +198,18 @@ fn capture_full_screen() -> Result<Vec<u8>, String> {
 /// 截取全屏并保存到临时文件，返回路径
 #[tauri::command]
 pub async fn ocr_capture_screen() -> Result<String, String> {
-    let png_data = tokio::task::spawn_blocking(capture_full_screen)
-        .await
-        .map_err(|e| format!("截图任务失败: {}", e))??;
+    capture_and_save(capture_full_screen, save_screenshot).await
+}
 
+pub(crate) async fn capture_and_save(
+    capture: impl FnOnce() -> Result<Vec<u8>, String> + Send + 'static,
+    save: impl FnOnce(Vec<u8>) -> Result<String, String> + Send + 'static,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save(capture()?))
+        .await.map_err(|e| format!("Screenshot worker failed: {e}"))?
+}
+
+fn save_screenshot(png_data: Vec<u8>) -> Result<String, String> {
     let tmp_dir = std::env::temp_dir().join("ElegantClipboard");
     std::fs::create_dir_all(&tmp_dir)
         .map_err(|e| format!("创建临时目录失败: {}", e))?;

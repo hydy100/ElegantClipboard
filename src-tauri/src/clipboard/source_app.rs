@@ -34,14 +34,7 @@ pub fn get_clipboard_source_app() -> Option<SourceAppInfo> {
 
         let exe_path = unsafe { get_exe_path_from_pid(pid) }?;
         let exe_path = unsafe { resolve_uwp_app(hwnd, &exe_path) }.unwrap_or(exe_path);
-        let app_name = get_app_display_name(&exe_path);
-        let icon_cache_key = compute_icon_cache_key(&exe_path);
-
-        Some(SourceAppInfo {
-            app_name,
-            exe_path,
-            icon_cache_key,
-        })
+        Some(resolve_source_metadata(&exe_path))
     }
 
     unsafe {
@@ -61,6 +54,26 @@ pub fn get_clipboard_source_app() -> Option<SourceAppInfo> {
 
         debug!("无法识别剪贴板来源");
         None
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn resolve_source_metadata(exe_path: &str) -> SourceAppInfo {
+    use super::source_metadata_cache::MetadataCache;
+    static CACHE: std::sync::LazyLock<parking_lot::Mutex<MetadataCache>> =
+        std::sync::LazyLock::new(|| parking_lot::Mutex::new(MetadataCache::new(128)));
+    // Check file identity on every access; replacing/updating an executable invalidates the entry.
+    let stamp = std::fs::metadata(exe_path).ok()
+        .and_then(|m| m.modified().ok().map(|modified| (m.len(), modified)));
+    CACHE.lock().resolve(exe_path, stamp, || uncached_source_metadata(exe_path))
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn uncached_source_metadata(exe_path: &str) -> SourceAppInfo {
+    SourceAppInfo {
+        app_name: get_app_display_name(exe_path),
+        exe_path: exe_path.to_string(),
+        icon_cache_key: compute_icon_cache_key(exe_path),
     }
 }
 

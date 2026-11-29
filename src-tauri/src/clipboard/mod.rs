@@ -1,7 +1,9 @@
 mod dedup;
 mod handler;
+pub(crate) mod image_capture;
 mod monitor;
 pub mod source_app;
+mod source_metadata_cache;
 
 pub(crate) use dedup::{
     canonical_url_text, compute_semantic_hash, is_url, normalize_rtf_for_hash,

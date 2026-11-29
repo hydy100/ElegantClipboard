@@ -107,6 +107,16 @@ export function useClipboardKeyNav({ searchInputRef, virtuosoRef }: UseClipboard
           const { items: downItems, activeIndex: cur } = useClipboardStore.getState();
           if (downItems.length === 0) return;
           if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          if (cur === downItems.length - 1 && useClipboardStore.getState().hasMore) {
+            const generation = useClipboardStore.getState()._fetchId;
+            void useClipboardStore.getState().loadMore().then(() => {
+              const state = useClipboardStore.getState();
+              if (state._fetchId === generation && state.activeIndex === cur && state.items.length > cur + 1) {
+                setActiveIndex(cur + 1);
+                virtuosoRef.current?.scrollToIndex({ index: cur + 1, align: "center", behavior: "auto" });
+              }
+            });
+          }
           if (cur < downItems.length - 1) {
             const next = cur + 1;
             setActiveIndex(next);

@@ -31,6 +31,9 @@ export function ClipboardList({ searchInputRef }: ClipboardListProps) {
     searchQuery,
     selectedCategory,
     fetchItems,
+    loadMore,
+    hasMore,
+    isLoadingMore,
     setupListener,
     moveItem,
     togglePin,
@@ -42,6 +45,9 @@ export function ClipboardList({ searchInputRef }: ClipboardListProps) {
       searchQuery: s.searchQuery,
       selectedCategory: s.selectedCategory,
       fetchItems: s.fetchItems,
+      loadMore: s.loadMore,
+      hasMore: s.hasMore,
+      isLoadingMore: s.isLoadingMore,
       setupListener: s.setupListener,
       moveItem: s.moveItem,
       togglePin: s.togglePin,
@@ -172,12 +178,19 @@ export function ClipboardList({ searchInputRef }: ClipboardListProps) {
 
   if (renderedItems.length === 0) {
     return (
-      <ClipboardListEmptyStates
-        isLoading={isLoading}
-        hasItems={false}
-        searchQuery={searchQuery}
-        onResetView={() => useClipboardStore.getState().resetView()}
-      />
+      <div className="h-full relative">
+        <ClipboardListEmptyStates
+          isLoading={isLoading}
+          hasItems={false}
+          searchQuery={searchQuery}
+          onResetView={() => useClipboardStore.getState().resetView()}
+        />
+        {hasMore && !isLoading && (
+          <button type="button" className="absolute bottom-4 left-1/2 -translate-x-1/2" onClick={() => void fetchItems()}>
+            重新加载
+          </button>
+        )}
+      </div>
     );
   }
 
@@ -195,6 +208,9 @@ export function ClipboardList({ searchInputRef }: ClipboardListProps) {
     >
       <ClipboardVirtualizedList
         renderedItems={renderedItems}
+        onLoadMore={loadMore}
+        hasMore={hasMore}
+        isLoadingMore={isLoading || isLoadingMore}
         pinnedCount={pinnedCount}
         cardMaxLines={cardMaxLines}
         cardDensity={cardDensity}

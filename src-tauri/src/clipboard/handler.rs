@@ -7,7 +7,7 @@ use crate::database::{
     ClipboardRepository, ContentType, Database, NewClipboardItem, SettingsRepository,
 };
 use blake3::Hasher;
-use image::ImageReader;
+use super::image_capture::CapturedImage;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -106,7 +106,7 @@ pub enum ClipboardContent {
     Text(String),
     Html { html: String, text: Option<String> },
     Rtf { rtf: String, text: Option<String> },
-    Image(Vec<u8>),
+    Image(CapturedImage),
     Files(Vec<String>),
     Video(Vec<String>),
 }
@@ -871,7 +871,7 @@ impl ClipboardHandler {
     /// 处理图片内容：保存到磁盘并提取宽高元数据
     fn process_image(
         &self,
-        data: Vec<u8>,
+        data: CapturedImage,
         hashes: &ContentHashes,
     ) -> Result<NewClipboardItem, String> {
         let byte_size = data.len() as i64;
@@ -880,7 +880,7 @@ impl ClipboardHandler {
         let image_path = self.images_path.join(&filename);
         let image_path_str = image_path.to_string_lossy().to_string();
 
-        let (image_width, image_height) = self.extract_image_dimensions(&data)?;
+        let (image_width, image_height) = data.dimensions;
         debug!(
             "Processing image: {}x{}, {} bytes, hash={}",
             image_width,
@@ -907,17 +907,6 @@ impl ClipboardHandler {
             ..Default::default()
         })
     }
-
-    fn extract_image_dimensions(&self, data: &[u8]) -> Result<(i64, i64), String> {
-        let (w, h) = ImageReader::new(std::io::Cursor::new(data))
-            .with_guessed_format()
-            .map_err(|e| format!("Failed to guess image format: {}", e))?
-            .into_dimensions()
-            .map_err(|e| format!("Failed to read image dimensions: {}", e))?;
-
-        Ok((w as i64, h as i64))
-    }
-
     /// 参数 precomputed_size: 若已在大小限制检查中计算过文件总大小则直接复用
     fn process_files(
         &self,

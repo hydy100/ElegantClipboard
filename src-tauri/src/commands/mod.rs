@@ -11,6 +11,9 @@ pub mod tts;
 pub mod window;
 pub(crate) mod activity;
 mod selection;
+mod deferred_task;
+#[cfg(test)]
+mod performance_tests;
 
 // Serialize webview creation on callers, never by locking the GUI event loop.
 // In particular, concurrent preview/translation/OCR creation must not nest pumps.

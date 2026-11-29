@@ -37,6 +37,11 @@ export interface ClipboardItem {
 interface ClipboardState {
   items: ClipboardItem[];
   isLoading: boolean;
+  isLoadingMore: boolean;
+  hasMore: boolean;
+  _nextOffset: number;
+  _selectionId: number;
+  loadMore: () => Promise<void>;
   searchQuery: string;
   selectedCategory: string | null;
   /** 当前选中的标签 id */
@@ -78,7 +83,7 @@ interface ClipboardState {
   lastSelectedIndex: number;
   setBatchMode: (enabled: boolean) => void;
   toggleSelect: (id: number, index: number, shiftKey: boolean) => void;
-  selectAll: () => void;
+  selectAll: () => Promise<void>;
   deselectAll: () => void;
   batchDelete: () => Promise<void>;
 }
@@ -93,7 +98,7 @@ async function doPaste(
     await invoke(command, { id, closeWindow: pasteCloseWindow });
     if (pasteMoveToTop) {
       invoke("bump_item_to_top", { id })
-        .then(() => moveVisibleItemToTop(id))
+        .then(() => useClipboardStore.getState().hasMore ? useClipboardStore.getState().refresh() : moveVisibleItemToTop(id))
         .catch((e) => {
           logError("Failed to bump item to top:", e);
           useClipboardStore.getState().refresh().catch((error) => {
@@ -105,6 +110,8 @@ async function doPaste(
     logError(`Failed to ${command}:`, error);
   }
 }
+
+export const CLIPBOARD_PAGE_SIZE = 200;
 
 const EMPTY_SET: ReadonlySet<number> = new Set<number>();
 
@@ -147,6 +154,7 @@ function matchesCurrentView(item: ClipboardItem, state: ClipboardState): boolean
 }
 
 export function upsertVisibleClipboardItem(item: ClipboardItem) {
+  if (refreshPagedViewIfNeeded()) return;
   useClipboardStore.setState((state) => {
     if (!matchesCurrentView(item, state)) {
       return { items: state.items.filter((existing) => existing.id !== item.id) };
@@ -167,6 +175,7 @@ export function upsertVisibleClipboardItem(item: ClipboardItem) {
 }
 
 export function removeVisibleClipboardItem(id: number) {
+  if (refreshPagedViewIfNeeded()) return;
   useClipboardStore.setState((state) => {
     const nextItems = state.items.filter((item) => item.id !== id);
     return {
@@ -178,6 +187,7 @@ export function removeVisibleClipboardItem(id: number) {
 
 /** 原地更新条目内容（编辑后刷新，不改变位置） */
 export function updateVisibleClipboardItem(item: ClipboardItem) {
+  if (refreshPagedViewIfNeeded()) return;
   useClipboardStore.setState((state) => {
     const index = state.items.findIndex((existing) => existing.id === item.id);
     if (index === -1) return {};
@@ -185,6 +195,13 @@ export function updateVisibleClipboardItem(item: ClipboardItem) {
     nextItems[index] = asListItem(item);
     return { items: nextItems };
   });
+}
+
+function refreshPagedViewIfNeeded(): boolean {
+  const state = useClipboardStore.getState();
+  if (!state.hasMore && !state.isLoading && !state.isLoadingMore) return false;
+  void state.refresh().catch((error) => logError("Failed to refresh changed clipboard prefix:", error));
+  return true;
 }
 
 function moveVisibleItemToTop(id: number) {
@@ -206,9 +223,46 @@ function moveVisibleItemToTop(id: number) {
   });
 }
 
+async function readClipboardPage(
+  state: ClipboardState,
+  options: { search?: string; content_type?: string; limit?: number; offset?: number },
+  cancelled: () => boolean,
+) {
+  const category = options.content_type ?? state.selectedCategory;
+  const favorites = category === "__favorites__";
+  const logical = category ? LOGICAL_TYPE_BACKEND_MAP[category] : undefined;
+  const main = !favorites && !state.selectedTagId;
+  const settings = useUISettings.getState();
+  const target = options.limit ?? CLIPBOARD_PAGE_SIZE;
+  // A refresh requests the already-loaded prefix in one IPC. Only initial/next-page reads default to 200.
+  const batchSize = options.limit ?? CLIPBOARD_PAGE_SIZE;
+  let offset = options.offset ?? 0;
+  const items: ClipboardItem[] = [];
+  let hasMore = true;
+  while (items.length < target && hasMore && !cancelled()) {
+    const limit = Math.min(batchSize, target - items.length);
+    const page = await invoke<ClipboardItem[]>("get_clipboard_items", {
+      search: options.search ?? (state.searchQuery || null),
+      contentType: favorites ? null : logical ? logical.backendType : category,
+      pinnedOnly: false, favoriteOnly: favorites, tagId: state.selectedTagId,
+      excludeFavorited: main && settings.hideFavoritedFromMain,
+      excludeTagged: main && settings.hideTaggedFromMain,
+      limit, offset,
+    });
+    offset += page.length;
+    hasMore = page.length === limit;
+    items.push(...(logical ? page.filter((item) => getLogicalContentType(item) === logical.logicalType) : page));
+  }
+  return { items, hasMore, _nextOffset: offset };
+}
+
 export const useClipboardStore = create<ClipboardState>((set, get) => ({
   items: [],
   isLoading: false,
+  isLoadingMore: false,
+  hasMore: false,
+  _nextOffset: 0,
+  _selectionId: 0,
   searchQuery: "",
   selectedCategory: null,
   selectedTagId: null,
@@ -219,53 +273,44 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
   fetchItems: async (options = {}) => {
     const state = get();
     const fetchId = state._fetchId + 1;
-    set({ isLoading: true, _fetchId: fetchId });
+    set({ isLoading: true, isLoadingMore: false, hasMore: false, _nextOffset: 0, _fetchId: fetchId });
     try {
-      const category = options.content_type ?? state.selectedCategory;
-      const isFavoritesView = category === "__favorites__";
-
-      // 逻辑类型映射：将前端逻辑分类转为后端 contentType
-      const logicalMapping = category ? LOGICAL_TYPE_BACKEND_MAP[category] : undefined;
-      const backendContentType = isFavoritesView
-        ? null
-        : logicalMapping
-          ? logicalMapping.backendType
-          : category;
-
-      // 仅在主页视图（非收藏、非标签视图）下应用隐藏设置
-      const isMainView = !isFavoritesView && !state.selectedTagId;
-      const { hideFavoritedFromMain, hideTaggedFromMain } = useUISettings.getState();
-
-      const items = await invoke<ClipboardItem[]>("get_clipboard_items", {
-        search: options.search ?? (state.searchQuery || null),
-        contentType: backendContentType,
-        pinnedOnly: false,
-        favoriteOnly: isFavoritesView,
-        tagId: state.selectedTagId,
-        excludeFavorited: isMainView && hideFavoritedFromMain,
-        excludeTagged: isMainView && hideTaggedFromMain,
-        limit: options.limit ?? null,
-        offset: options.offset ?? 0,
-      });
-
-      // 前端二次过滤：逻辑类型精确筛选
-      const filtered = logicalMapping
-        ? items.filter((item) => getLogicalContentType(item) === logicalMapping.logicalType)
-        : items;
-
+      const result = await readClipboardPage(state, options, () => get()._fetchId !== fetchId);
       if (get()._fetchId === fetchId) {
-        set({ items: filtered, isLoading: false, activeIndex: -1 });
+        set({ ...result, isLoading: false, activeIndex: -1 });
       }
     } catch (error) {
       if (get()._fetchId === fetchId) {
         logError("Failed to fetch items:", error);
-        set({ isLoading: false });
+        set({ isLoading: false, hasMore: true });
+      }
+    }
+  },
+
+  loadMore: async () => {
+    const state = get();
+    if (state.isLoading || state.isLoadingMore || !state.hasMore) return;
+    if (state._nextOffset === 0) { await get().fetchItems(); return; }
+    const fetchId = state._fetchId;
+    set({ isLoadingMore: true });
+    try {
+      const result = await readClipboardPage(state, { offset: state._nextOffset }, () => get()._fetchId !== fetchId);
+      if (get()._fetchId === fetchId) {
+        set((current) => {
+          const ids = new Set(current.items.map((item) => item.id));
+          return { ...result, items: [...current.items, ...result.items.filter((item) => !ids.has(item.id))], isLoadingMore: false };
+        });
+      }
+    } catch (error) {
+      if (get()._fetchId === fetchId) {
+        logError("Failed to load next clipboard page:", error);
+        set({ isLoadingMore: false });
       }
     }
   },
 
   setSearchQuery: (query: string) => {
-    set({ searchQuery: query });
+    set((state) => ({ searchQuery: query, _fetchId: state._fetchId + 1, isLoading: false, isLoadingMore: false, hasMore: false }));
     // 仅更新查询状态，防抖在 App.tsx 中处理
   },
 
@@ -303,7 +348,7 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
         (!newState && isFavoritesView) ||
         (newState && !isFavoritesView && !get().selectedTagId && useUISettings.getState().hideFavoritedFromMain);
       if (shouldRemove) {
-        removeVisibleClipboardItem(id);
+        await get().refresh();
       } else {
         set((state) => ({
           items: state.items.map((item) =>
@@ -329,9 +374,7 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
   deleteItem: async (id: number) => {
     try {
       await invoke("delete_clipboard_item", { id });
-      set((state) => ({
-        items: state.items.filter((item) => item.id !== id),
-      }));
+      await get().refresh();
     } catch (error) {
       logError("Failed to delete item:", error);
     }
@@ -365,7 +408,7 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
   },
 
   refresh: async () => {
-    await get().fetchItems();
+    await get().fetchItems({ limit: Math.max(CLIPBOARD_PAGE_SIZE, get().items.length) });
   },
 
   resetView: async () => {
@@ -388,7 +431,7 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
       const state = get();
       const isFavoritesView = state.selectedCategory === "__favorites__";
       const isMainView = !isFavoritesView && !state.selectedTagId;
-      if (!id || state.searchQuery || state.selectedTagId || (isMainView && hideTaggedFromMain)) {
+      if (state.hasMore || state.isLoadingMore || state.isLoading || !id || state.searchQuery || state.selectedTagId || (isMainView && hideTaggedFromMain)) {
         await get().refresh();
         return;
       }
@@ -415,6 +458,7 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
       const id = event.payload;
       if (!id) return;
       try {
+        if (get().hasMore || get().isLoadingMore || get().searchQuery) { await get().refresh(); return; }
         const item = await invoke<ClipboardItem | null>("get_clipboard_item", { id });
         if (item) {
           updateVisibleClipboardItem(item);
@@ -437,7 +481,7 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
   lastSelectedIndex: -1,
 
   setBatchMode: (enabled) => {
-    set({ batchMode: enabled, selectedIds: EMPTY_SET as Set<number>, lastSelectedIndex: -1 });
+    set((state) => ({ batchMode: enabled, selectedIds: EMPTY_SET as Set<number>, lastSelectedIndex: -1, _selectionId: state._selectionId + 1 }));
   },
 
   toggleSelect: (id, index, shiftKey) => {
@@ -454,16 +498,30 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
       if (next.has(id)) next.delete(id);
       else next.add(id);
     }
-    set({ selectedIds: next, lastSelectedIndex: index });
+    set((state) => ({ selectedIds: next, lastSelectedIndex: index, _selectionId: state._selectionId + 1 }));
   },
 
-  selectAll: () => {
-    const ids = new Set(get().items.map((item) => item.id));
-    set({ selectedIds: ids });
+  selectAll: async () => {
+    const state = get();
+    const fetchId = state._fetchId + 1;
+    const selectionId = state._selectionId + 1;
+    set({ isLoading: true, isLoadingMore: false, _fetchId: fetchId, _selectionId: selectionId });
+    try {
+      // Explicit select-all is the only operation that intentionally loads the entire view.
+      const result = await readClipboardPage(state, { limit: Number.MAX_SAFE_INTEGER }, () => get()._fetchId !== fetchId);
+      if (get()._fetchId === fetchId) set((current) => ({
+        ...result,
+        selectedIds: current._selectionId === selectionId ? new Set(result.items.map((item) => item.id)) : current.selectedIds,
+        isLoading: false,
+      }));
+    } catch (error) {
+      if (get()._fetchId === fetchId) set({ isLoading: false });
+      logError("Failed to select all clipboard items:", error);
+    }
   },
 
   deselectAll: () => {
-    set({ selectedIds: EMPTY_SET as Set<number> });
+    set((state) => ({ selectedIds: EMPTY_SET as Set<number>, _selectionId: state._selectionId + 1 }));
   },
 
   batchDelete: async () => {
@@ -472,6 +530,7 @@ export const useClipboardStore = create<ClipboardState>((set, get) => ({
     try {
       const ids = Array.from(selectedIds);
       await invoke("batch_delete_clipboard_items", { ids });
+      await get().refresh();
       const deletedIds = new Set(ids);
       set((state) => ({
         items: state.items.filter((item) => !deletedIds.has(item.id)),
