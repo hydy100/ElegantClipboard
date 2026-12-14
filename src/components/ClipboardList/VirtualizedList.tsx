@@ -59,7 +59,6 @@ interface ClipboardVirtualizedListProps {
   renderedItems: SortableClipboardItem[];
   onLoadMore: () => Promise<void>;
   hasMore: boolean;
-  isLoadingMore: boolean;
   pinnedCount: number;
   cardMaxLines: number;
   cardDensity: string;
@@ -84,7 +83,6 @@ export function ClipboardVirtualizedList({
   renderedItems,
   onLoadMore,
   hasMore,
-  isLoadingMore,
   pinnedCount,
   cardMaxLines,
   cardDensity,
@@ -156,6 +154,8 @@ export function ClipboardVirtualizedList({
               ref={virtuosoRef}
               totalCount={renderedItems.length}
               endReached={() => { if (hasMore) void onLoadMore(); }}
+              // Retry on returning to the bottom if the last page request failed.
+              atBottomStateChange={(bottom) => { if (bottom && hasMore) void onLoadMore(); }}
               itemContent={itemContent}
               computeItemKey={computeItemKey}
               defaultItemHeight={defaultItemHeight}
@@ -172,11 +172,6 @@ export function ClipboardVirtualizedList({
           )}
         </SortableContext>
       </OverlayScrollbarsComponent>
-      {hasMore && (
-        <button type="button" className="absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-background px-3 py-1 text-xs shadow" disabled={isLoadingMore} onClick={() => void onLoadMore()}>
-          {isLoadingMore ? "加载中…" : "加载更多"}
-        </button>
-      )}
       <ScrollToTopButton visible={showScrollTop} forceHide={hideScrollTopForToolbar} onScrollToTop={onScrollToTop} />
     </div>
   );

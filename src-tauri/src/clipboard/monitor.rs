@@ -30,8 +30,7 @@ use std::thread::JoinHandle;
 use tauri::{AppHandle, Emitter};
 use tracing::{debug, error, info, warn};
 
-#[path = "capture_format.rs"]
-mod capture_format;
+use super::capture_format;
 
 /// 剪贴板监听服务
 #[derive(Clone)]
@@ -360,7 +359,7 @@ impl MonitorHandler {
     fn process_change(
         &mut self,
         source: impl FnOnce() -> Option<super::source_app::SourceAppInfo>,
-        read: impl FnOnce() -> Option<ClipboardContent>,
+        read: impl FnOnce(bool) -> Option<ClipboardContent>,
     ) -> CallbackResult {
         self.retry_pending = false;
         // 检查是否应停止
@@ -390,7 +389,10 @@ impl MonitorHandler {
         }
 
         // 读取剪贴板内容（带重试，应对剪贴板锁竞争）
-        let content = match read() {
+        let prefer_screenshot = source.as_ref().is_some_and(|info| {
+            capture_format::is_pixpin(&info.exe_path)
+        });
+        let content = match read(prefer_screenshot) {
             Some(c) => c,
             None => {
                 self.retry_pending = true;
@@ -450,7 +452,7 @@ impl CMHandler for MonitorHandler {
 }
 
 /// 带重试的剪贴板读取，应对剪贴板锁竞争（如截图工具延迟渲染）
-fn read_clipboard_content_with_retry() -> Option<ClipboardContent> {
+fn read_clipboard_content_with_retry(prefer_screenshot: bool) -> Option<ClipboardContent> {
     const MAX_RETRIES: u32 = 3;
     const RETRY_DELAY_MS: u64 = 50;
 
@@ -462,7 +464,7 @@ fn read_clipboard_content_with_retry() -> Option<ClipboardContent> {
             debug!("Clipboard read retry {}/{}", attempt + 1, MAX_RETRIES);
         }
 
-        match read_clipboard_content() {
+        match read_clipboard_content(prefer_screenshot) {
             Some(content) => return Some(content),
             None if attempt + 1 < MAX_RETRIES => {
                 debug!("Clipboard read returned nothing, will retry");
@@ -478,9 +480,8 @@ fn read_clipboard_content_with_retry() -> Option<ClipboardContent> {
 }
 
 /// 读取当前剪贴板内容（单次尝试）
-fn read_clipboard_content() -> Option<ClipboardContent> {
-    use clipboard_rs::common::RustImage;
-    use clipboard_rs::{Clipboard, ClipboardContext};
+fn read_clipboard_content(prefer_screenshot: bool) -> Option<ClipboardContent> {
+    use clipboard_rs::ClipboardContext;
 
     let ctx = match ClipboardContext::new() {
         Ok(c) => c,
@@ -493,7 +494,20 @@ fn read_clipboard_content() -> Option<ClipboardContent> {
         }
     };
 
-    // 优先尝试获取文件
+    capture_format::prefer_screenshot_then(
+        prefer_screenshot,
+        || read_clipboard_image(&ctx).map(ClipboardContent::Image),
+        || read_regular_clipboard_content(&ctx, !prefer_screenshot),
+    )
+}
+
+fn read_regular_clipboard_content(
+    ctx: &clipboard_rs::ClipboardContext,
+    try_image: bool,
+) -> Option<ClipboardContent> {
+    use clipboard_rs::Clipboard;
+
+    // 普通文件复制仍优先保留文件列表。
     match ctx.get_files() {
         Ok(files) if !files.is_empty() => {
             debug!("Got {} files from clipboard", files.len());
@@ -525,23 +539,8 @@ fn read_clipboard_content() -> Option<ClipboardContent> {
     }
 
     // 浏览器单图 HTML 和纯图片优先读取像素；失败后仍保留原始 HTML。
-    match ctx.get_image() {
-        Ok(img) => {
-            let (width, height) = img.get_size();
-            debug!("Got image from clipboard: {}x{}", width, height);
-
-            match super::image_capture::CapturedImage::encode(&img) {
-                Ok(bytes) => {
-                    debug!("Got PNG image: {} bytes", bytes.len());
-                    return Some(ClipboardContent::Image(bytes));
-                }
-                Err(e) => warn!("Failed to convert clipboard image to PNG: {}", e),
-            }
-        }
-        Err(e) => debug!(
-            "Clipboard get_image failed: {} (may not contain image data or format unsupported)",
-            e
-        ),
+    if try_image && let Some(image) = read_clipboard_image(ctx) {
+        return Some(ClipboardContent::Image(image));
     }
 
     if let Some(html) = html {
@@ -561,5 +560,26 @@ fn read_clipboard_content() -> Option<ClipboardContent> {
     }
 
     debug!("No recognizable content in clipboard");
+    None
+}
+
+fn read_clipboard_image(ctx: &clipboard_rs::ClipboardContext) -> Option<super::image_capture::CapturedImage> {
+    use super::image_capture::CapturedImage;
+    use clipboard_rs::Clipboard;
+
+    match ctx.get_image() {
+        Ok(image) => match CapturedImage::encode(&image) {
+            Ok(image) => return Some(image),
+            Err(error) => warn!(%error, "Could not encode clipboard image"),
+        },
+        Err(error) => debug!(%error, "Primary clipboard image reader did not return an image"),
+    }
+    #[cfg(windows)]
+    {
+        // clipboard-rs selects one advertised format; it doesn't try alternatives
+        // after a malformed/unsupported PNG or DIBV5.
+        super::image_capture::read_windows_dib()
+    }
+    #[cfg(not(windows))]
     None
 }

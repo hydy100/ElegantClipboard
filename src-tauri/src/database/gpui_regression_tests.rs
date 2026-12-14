@@ -109,6 +109,24 @@ fn gpui_url_marker_failure_rolls_back_all_data_updates() {
 }
 
 #[test]
+fn search_borrows_body_and_preserves_utf8_around_literal_match() {
+    let f = Fixture::new();
+    let repo = ClipboardRepository::new(f.db());
+    let text = format!("{}MiXeD%_中{}", "İ🙂".repeat(50000), "尾".repeat(500));
+    let id = repo.insert(NewClipboardItem {
+        text_content: Some(text.clone()), content_hash: "long".into(), semantic_hash: "long".into(),
+        preview: Some("开头".into()), ..NewClipboardItem::default()
+    }).unwrap();
+    let rows = repo.list(QueryOptions {
+        search: Some("mixed%_中".into()), ..QueryOptions::default()
+    }).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].preview, Some(format!("...{}MiXeD%_中{}...", "İ🙂".repeat(33), "尾".repeat(134))));
+    assert!(rows[0].text_content.is_none());
+    assert_eq!(repo.get_by_id(id).unwrap().unwrap().text_content, Some(text));
+}
+
+#[test]
 fn gpui_search_escaping_keeps_filters_tags_and_pagination_correct() {
     let f = Fixture::new();
     let literal = r"中文%_\needle";

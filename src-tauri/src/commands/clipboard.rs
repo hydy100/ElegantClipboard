@@ -67,113 +67,6 @@ fn set_clipboard_files(paths: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// 提取以 keyword 首次出现为中心的上下文片段（`...前缀 关键词 后缀...`）。
-/// 快速路径 O(n)：整体小写后字节级搜索转字符索引（CJK/ASCII 通用）。
-/// 回退路径 O(n*k)：逐字符滑动窗口（处理小写化会改变字节长度的稀有 Unicode）。
-fn extract_keyword_context(text: &str, keyword: &str, max_len: usize) -> String {
-    let keyword_lower = keyword.to_lowercase();
-
-    let text_lower = text.to_lowercase();
-    let keyword_char_pos = if let Some(byte_pos) = text_lower.find(&keyword_lower) {
-        let char_idx_in_lower = text_lower[..byte_pos].chars().count();
-        let mut ci = text.char_indices().skip(char_idx_in_lower);
-        let valid = if let Some((bs, _)) = ci.next() {
-            let kw_char_len = keyword_lower.chars().count();
-            let be = ci
-                .nth(kw_char_len.saturating_sub(1))
-                .map(|(b, _)| b)
-                .unwrap_or(text.len());
-            text.get(bs..be)
-                .map(|s| s.to_lowercase() == keyword_lower)
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        if valid {
-            Some(char_idx_in_lower)
-        } else {
-            find_keyword_char_pos_slow(text, &keyword_lower)
-        }
-    } else {
-        None
-    };
-
-    let keyword_char_len = keyword_lower.chars().count();
-    let keyword_char_pos = match keyword_char_pos {
-        Some(pos) => pos,
-        None => {
-            return text.chars().take(max_len).collect();
-        }
-    };
-
-    build_context_snippet(text, keyword_char_pos, keyword_char_len, max_len)
-}
-
-/// 慢速回退：O(n*k) 滑动窗口定位关键词字符位置（仅用于稀有 Unicode 场景）。
-fn find_keyword_char_pos_slow(text: &str, keyword_lower: &str) -> Option<usize> {
-    let keyword_char_len = keyword_lower.chars().count();
-    let char_indices: Vec<(usize, char)> = text.char_indices().collect();
-    let n = char_indices.len();
-    for i in 0..n {
-        if i + keyword_char_len > n {
-            break;
-        }
-        let bs = char_indices[i].0;
-        let be = if i + keyword_char_len < n {
-            char_indices[i + keyword_char_len].0
-        } else {
-            text.len()
-        };
-        if text[bs..be].to_lowercase() == *keyword_lower {
-            return Some(i);
-        }
-    }
-    None
-}
-
-/// 根据字符级位置信息构建上下文片段。
-/// 使用迭代器直接定位字节偏移，避免为整个文本分配 char_indices Vec。
-fn build_context_snippet(
-    text: &str,
-    keyword_char_pos: usize,
-    keyword_char_len: usize,
-    max_len: usize,
-) -> String {
-    let context_before = max_len / 3;
-    let start_char = keyword_char_pos.saturating_sub(context_before);
-    let window_char_len = keyword_char_len + max_len - context_before;
-
-    // 用迭代器跳过 start_char 个字符，取得 byte_start
-    let mut iter = text.char_indices().skip(start_char);
-    let byte_start = match iter.next() {
-        Some((b, _)) => b,
-        None => return text.chars().take(max_len).collect(),
-    };
-
-    // 继续迭代 window_char_len - 1 个字符取得 byte_end
-    let mut byte_end = text.len();
-    let mut has_more = false;
-    for (i, (b, _)) in iter.enumerate() {
-        if i + 1 >= window_char_len {
-            byte_end = b;
-            has_more = true;
-            break;
-        }
-    }
-
-    let slice = &text[byte_start..byte_end];
-    let mut result = String::with_capacity(slice.len() + 6);
-    if start_char > 0 {
-        result.push_str("...");
-    }
-    result.push_str(slice);
-    if has_more {
-        result.push_str("...");
-    }
-    result
-}
-
-
 /// 按设置发送 Ctrl+V 或 Shift+Insert，先释放冲突修饰键。
 #[cfg(target_os = "windows")]
 pub fn simulate_paste(state: &AppState) -> Result<(), String> {
@@ -305,7 +198,6 @@ pub async fn get_clipboard_items(
         use crate::database::QueryOptions;
 
         let repo = ClipboardRepository::new(&state.db);
-        let search_keyword = search.clone();
         let options = QueryOptions {
             search,
             content_type,
@@ -317,24 +209,7 @@ pub async fn get_clipboard_items(
             limit,
             offset,
         };
-        let mut items = repo.list(options).map_err(|e| e.to_string())?;
-        if let Some(ref keyword) = search_keyword {
-            let keyword_lower = keyword.to_lowercase();
-            for item in &mut items {
-                if let Some(ref text) = item.text_content {
-                    let preview_has_match = item
-                        .preview
-                        .as_ref()
-                        .map(|p| p.to_lowercase().contains(&keyword_lower))
-                        .unwrap_or(false);
-                    if !preview_has_match {
-                        item.preview = Some(extract_keyword_context(text, keyword, 200));
-                    }
-                }
-                item.text_content = None;
-            }
-        }
-        Ok(items)
+        repo.list(options).map_err(|e| e.to_string())
     }).await
 }
 

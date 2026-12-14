@@ -33,7 +33,6 @@ export function ClipboardList({ searchInputRef }: ClipboardListProps) {
     fetchItems,
     loadMore,
     hasMore,
-    isLoadingMore,
     setupListener,
     moveItem,
     togglePin,
@@ -47,7 +46,6 @@ export function ClipboardList({ searchInputRef }: ClipboardListProps) {
       fetchItems: s.fetchItems,
       loadMore: s.loadMore,
       hasMore: s.hasMore,
-      isLoadingMore: s.isLoadingMore,
       setupListener: s.setupListener,
       moveItem: s.moveItem,
       togglePin: s.togglePin,
@@ -210,7 +208,6 @@ export function ClipboardList({ searchInputRef }: ClipboardListProps) {
         renderedItems={renderedItems}
         onLoadMore={loadMore}
         hasMore={hasMore}
-        isLoadingMore={isLoading || isLoadingMore}
         pinnedCount={pinnedCount}
         cardMaxLines={cardMaxLines}
         cardDensity={cardDensity}

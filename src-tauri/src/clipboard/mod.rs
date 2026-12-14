@@ -1,4 +1,5 @@
 mod dedup;
+pub(crate) mod capture_format;
 mod handler;
 pub(crate) mod image_capture;
 mod monitor;

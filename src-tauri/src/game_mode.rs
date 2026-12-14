@@ -227,19 +227,32 @@ fn check_and_update() {
     }
 }
 
-/// 检测前台窗口的进程是否在排除列表中
+/// 排除截图覆盖层以及用户指定的全屏应用。
 #[cfg(target_os = "windows")]
 fn is_foreground_excluded() -> bool {
-    let exclusion_list = EXCLUSION_LIST.read();
-    if exclusion_list.is_empty() {
-        return false;
-    }
+    get_foreground_process_name()
+        .is_some_and(|exe| is_fullscreen_excluded(&exe, &EXCLUSION_LIST.read()))
+}
 
-    if let Some(exe_name) = get_foreground_process_name() {
-        let exe_lower = exe_name.to_lowercase();
-        exclusion_list.iter().any(|excluded| exe_lower == *excluded)
-    } else {
-        false
+#[cfg(target_os = "windows")]
+fn is_fullscreen_excluded(exe_name: &str, user_exclusions: &[String]) -> bool {
+    // PixPin 的截图选区覆盖整个屏幕，但不是游戏。不能在截图复制时暂停监听。
+    if crate::clipboard::capture_format::is_pixpin(exe_name) { return true; }
+    let lower = exe_name.to_lowercase();
+    user_exclusions.contains(&lower)
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::is_fullscreen_excluded;
+
+    #[test]
+    fn pixpin_overlay_never_triggers_game_mode_even_with_empty_exclusions() {
+        assert!(is_fullscreen_excluded("PixPin.exe", &[]));
+        assert!(is_fullscreen_excluded("PIXPIN.EXE", &["telegram.exe".into()]));
+        assert!(!is_fullscreen_excluded("pixpin-helper.exe", &[]));
+        assert!(!is_fullscreen_excluded("game.exe", &[]));
+        assert!(is_fullscreen_excluded("Telegram.exe", &["telegram.exe".into()]));
     }
 }
 

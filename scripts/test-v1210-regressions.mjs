@@ -54,6 +54,36 @@ tests.push(['filter and reset cancel pending searches',async()=>{
     await h.timers();assert.equal(calls,0,field);assert.equal(query,'find');
   }
 }]);
+tests.push(['IME pauses queries and Enter flushes only a pending search',async()=>{
+  let calls=0;
+  const h=hookRunner('src/hooks/useSearchDebounce.ts','useSearchDebounce',{
+    'lodash.debounce':{default:fn=>{
+      let timer;
+      const cb=()=>{cb.cancel();timer=h.context.setTimeout(cb.flush);};
+      cb.cancel=()=>{h.context.clearTimeout(timer);timer=undefined;};
+      cb.flush=()=>{if(timer){cb.cancel();fn();}};
+      return cb;
+    }},
+    '@/stores/clipboard':{useClipboardStore:{subscribe:()=>()=>{}}},
+  });
+  const api=h.render({fetchItems:async()=>calls++,setSearchQuery(){}});
+  const enter={key:'Enter',nativeEvent:{isComposing:false}};
+  api.handleSearchChange({target:{value:'a'}});
+  api.onCompositionStart();
+  api.handleSearchChange({target:{value:'an'}});
+  api.onSearchKeyDown(enter);
+  await h.timers();
+  assert.equal(calls,0);
+  api.onCompositionEnd();
+  api.onSearchKeyDown({key:'Enter',nativeEvent:{isComposing:true}});
+  assert.equal(calls,0);
+  api.onSearchKeyDown(enter);
+  assert.equal(calls,1);
+  api.onSearchKeyDown(enter);
+  await h.timers();
+  assert.equal(calls,1);
+  h.unmount();
+}]);
 function generalHarness() {
   const text=source('src/pages/Settings.tsx'),tree=ts.createSourceFile('Settings.tsx',text,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);let declaration,keys;
   function visit(node){if(ts.isVariableDeclaration(node)&&node.name.getText(tree)==='saveSettings')declaration=node.parent.parent.getText(tree);if(ts.isVariableDeclaration(node)&&node.name.getText(tree)==='AUTO_SAVE_KEYS')keys=node.parent.parent.getText(tree);ts.forEachChild(node,visit);}visit(tree);

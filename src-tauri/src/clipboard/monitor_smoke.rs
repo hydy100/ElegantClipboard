@@ -50,7 +50,7 @@ impl ClipboardMonitor {
                     let current = seq.load(Ordering::Acquire);
                     handler.process_change(
                         || None,
-                        || {
+                        |_| {
                             reads += 1;
                             if reads == 1 {
                                 None

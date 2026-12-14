@@ -315,12 +315,6 @@ impl ClipboardRepository {
          is_pinned, is_favorite, sort_order, created_at, updated_at, access_count, last_accessed_at, char_count, \
          source_app_name, source_app_icon, files_valid";
 
-    /// 搜索查询列（含 text_content 用于关键词上下文预览）
-    const SEARCH_COLUMNS: &'static str =
-        "id, content_type, text_content, NULL AS html_content, NULL AS rtf_content, \
-         image_path, file_paths, content_hash, semantic_hash, preview, byte_size, image_width, image_height, \
-         is_pinned, is_favorite, sort_order, created_at, updated_at, access_count, last_accessed_at, char_count, \
-         source_app_name, source_app_icon, files_valid";
 
     /// 构建通用的 WHERE 条件（content_type / pinned_only / favorite_only / search / tag_id）
     fn build_filter_conditions(
@@ -421,18 +415,13 @@ impl ClipboardRepository {
     }
 
     pub fn list(&self, options: QueryOptions) -> Result<Vec<ClipboardItem>, rusqlite::Error> {
+        // Match SQLite LIKE's ASCII case folding and literal wildcard escapes.
+        let matcher = options.search.as_deref().filter(|q| !q.is_empty())
+            .map(|q| aho_corasick::AhoCorasick::builder()
+                .ascii_case_insensitive(true).build([q]))
+            .transpose().map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         let conn = self.read_conn.lock();
-
-        let is_searching = options
-            .search
-            .as_ref()
-            .map(|s| !s.is_empty())
-            .unwrap_or(false);
-        let columns = if is_searching {
-            Self::SEARCH_COLUMNS
-        } else {
-            Self::LIST_COLUMNS
-        };
+        let columns = Self::LIST_COLUMNS;
 
         // 当按标签过滤时，使用 JOIN 以便按 item_tags.sort_order 排序
         let tag_id_value = options.tag_id;
@@ -460,7 +449,9 @@ impl ClipboardRepository {
             columns
         };
 
-        let mut sql = format!("SELECT {} FROM clipboard_items", select_columns);
+        // Borrow the current SQLite row only when the cached preview misses.
+        let body = if matcher.is_some() { ", clipboard_items.text_content AS search_body" } else { "" };
+        let mut sql = format!("SELECT {select_columns}{body} FROM clipboard_items");
         if tag_id_value.is_some() {
             sql.push_str(
                 " INNER JOIN item_tags ON item_tags.item_id = clipboard_items.id AND item_tags.tag_id = ?"
@@ -496,7 +487,26 @@ impl ClipboardRepository {
             params_vec.iter().map(|p| p.as_ref()).collect();
         let mut stmt = conn.prepare(&sql)?;
         let items = stmt
-            .query_map(params_refs.as_slice(), Self::row_to_item)?.collect::<Result<_, _>>()?;
+            .query_map(params_refs.as_slice(), |row| {
+                let mut item = Self::row_to_item(row)?;
+                if let Some(matcher) = &matcher
+                    && !item.preview.as_deref().is_some_and(|p| matcher.is_match(p))
+                {
+                    match row.get_ref("search_body")? {
+                        rusqlite::types::ValueRef::Null => {}
+                        rusqlite::types::ValueRef::Text(bytes) => {
+                            let text = std::str::from_utf8(bytes)?;
+                            if let Some(hit) = matcher.find(text) {
+                                item.preview = Some(search_preview(text, hit.range()));
+                            }
+                        }
+                        other => return Err(rusqlite::Error::InvalidColumnType(
+                            row.as_ref().column_index("search_body")?, "search_body".into(), other.data_type(),
+                        )),
+                    }
+                }
+                Ok(item)
+            })?.collect::<Result<_, _>>()?;
 
         Ok(items)
     }
@@ -1146,4 +1156,18 @@ mod sync_tests {
         let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
         let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
     }
+}
+
+// Walk only the UTF-8 characters adjacent to the byte range of the match.
+fn search_preview(text: &str, hit: std::ops::Range<usize>) -> String {
+    const CONTEXT: usize = 200;
+    let start = text[..hit.start].char_indices().rev().nth(CONTEXT / 3 - 1)
+        .map_or(0, |(i, _)| i);
+    let end = text[hit.end..].char_indices().nth(CONTEXT - CONTEXT / 3)
+        .map_or(text.len(), |(i, _)| hit.end + i);
+    let mut preview = String::with_capacity(end - start + 6);
+    if start > 0 { preview.push_str("..."); }
+    preview.push_str(&text[start..end]);
+    if end < text.len() { preview.push_str("..."); }
+    preview
 }

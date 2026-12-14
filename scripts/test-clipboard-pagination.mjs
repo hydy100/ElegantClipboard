@@ -48,6 +48,40 @@ function fixture(data = makeItems(501)) {
   return { store: exports.useClipboardStore, exports, requests, listeners, settings, setFail: value => { fail = value; }, setIntercept: value => { intercept = value; } };
 }
 const tests = [];
+tests.push(['search reaches unseen history while a previous page is still loading', async () => {
+  const data = makeItems(501);
+  data[500].preview = '末页唯一关键词';
+  const f = fixture(data);
+  await f.store.getState().fetchItems();
+  assert.equal(f.store.getState().items.length, 200);
+  let finish;
+  f.setIntercept(() => new Promise(resolve => { finish = resolve; }));
+  const pending = f.store.getState().loadMore();
+  f.setIntercept(null);
+  f.store.getState().setSearchQuery('唯一关键词');
+  await f.store.getState().fetchItems();
+  assert.equal(f.requests.at(-1).offset, 0);
+  assert.equal(f.requests.at(-1).search, '唯一关键词');
+  assert.equal(f.store.getState().items[0].id, data[500].id);
+  finish(data.slice(200, 400));
+  await pending;
+  assert.equal(f.store.getState().items.length, 1);
+  assert.equal(f.store.getState().items[0].id, data[500].id);
+}]);
+tests.push(['matching rows paginate independently from the history view', async () => {
+  const data = makeItems(650);
+  for (const item of data.slice(220)) item.preview = '匹配';
+  const { store, requests } = fixture(data);
+  await store.getState().fetchItems();
+  store.getState().setSearchQuery('匹配');
+  await store.getState().fetchItems();
+  assert.equal(store.getState().items.length, 200);
+  await Promise.all([store.getState().loadMore(), store.getState().loadMore()]);
+  await store.getState().loadMore();
+  assert.deepEqual(requests.slice(1).map(r => r.offset), [0, 200, 400]);
+  assert.equal(store.getState().items.length, 430);
+  assert.equal(store.getState().hasMore, false);
+}]);
 tests.push(['bounded first page, ordered append, no duplicate end requests', async () => {
   const { store, requests } = fixture();
   await store.getState().fetchItems();

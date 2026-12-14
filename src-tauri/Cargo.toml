@@ -1,6 +1,6 @@
 [package]
 name = "elegant-clipboard"
-version = "1.0.5"
+version = "1.0.6"
 description = "An elegant Windows clipboard manager"
 authors = ["ASLant"]
 license = "MIT"
@@ -56,6 +56,7 @@ chrono = "0.4"
 blake3 = "1"
 
 # Regex for content filtering
+aho-corasick = "1"
 regex = "1"
 
 # UUID generation (device identification)
@@ -94,6 +95,7 @@ window-vibrancy = "0.5"
 
 # Windows API for low-level keyboard hook and admin check
 [target.'cfg(windows)'.dependencies]
+clipboard-win = "5.4"
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",

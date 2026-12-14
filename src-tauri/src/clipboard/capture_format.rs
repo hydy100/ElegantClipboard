@@ -33,7 +33,35 @@ fn is_image_only_html(html: &str) -> bool {
 }
 #[cfg(test)]
 mod tests {
-    use super::{is_image_only_html, prefer_image};
+    use super::{is_image_only_html, prefer_image, is_pixpin};
+
+    #[test]
+    fn only_pixpin_executable_prefers_pixels_over_file_and_text_formats() {
+        assert!(is_pixpin(r"C:\Tools\PixPin\PIXPin.exe"));
+        assert!(!is_pixpin(r"C:\Windows\explorer.exe"));
+        assert!(!is_pixpin(r"C:\PixPin\helper.exe"));
+    }
+
+    #[test]
+    fn screenshot_pixels_win_but_missing_pixels_preserve_file_fallback() {
+        use super::prefer_screenshot_then;
+        assert_eq!(
+            prefer_screenshot_then(true, || Some("pixels"), || Some("file")),
+            Some("pixels")
+        );
+        assert_eq!(
+            prefer_screenshot_then(true, || None, || Some("file")),
+            Some("file")
+        );
+        assert_eq!(
+            prefer_screenshot_then(
+                false,
+                || panic!("must not read pixels ahead of files"),
+                || Some("file")
+            ),
+            Some("file")
+        );
+    }
 
     #[test]
     fn text_and_rtf_take_priority_over_bitmap_previews() {
@@ -100,5 +128,24 @@ mod tests {
     #[test]
     fn unclosed_tag_is_not_image() {
         assert!(!is_image_only_html(r#"<img src="a.png""#));
+    }
+}
+/// PixPin can publish a temporary file and text alongside the actual screenshot.
+pub(crate) fn is_pixpin(exe_path: &str) -> bool {
+    exe_path
+        .rsplit(['\\', '/'])
+        .next()
+        .is_some_and(|name| name.eq_ignore_ascii_case("pixpin.exe"))
+}
+
+pub(super) fn prefer_screenshot_then<T>(
+    prefer_screenshot: bool,
+    read_image: impl FnOnce() -> Option<T>,
+    read_normal: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if prefer_screenshot {
+        read_image().or_else(read_normal)
+    } else {
+        read_normal()
     }
 }

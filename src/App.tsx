@@ -187,7 +187,7 @@ function App() {
     refresh();
   }, [hideFavoritedFromMain, hideTaggedFromMain, refresh]);
 
-  const { handleSearchChange, clearSearch } = useSearchDebounce({
+  const { handleSearchChange, clearSearch, onCompositionStart, onCompositionEnd, onSearchKeyDown } = useSearchDebounce({
     fetchItems,
     setSearchQuery,
   });
@@ -384,6 +384,10 @@ function App() {
             ref={inputRef}
             type="text"
             placeholder="搜索剪贴板..."
+            aria-label="搜索剪贴板"
+            onCompositionStart={onCompositionStart}
+            onCompositionEnd={onCompositionEnd}
+            onKeyDown={onSearchKeyDown}
             value={searchQuery}
             onChange={handleSearchChange}
             className={cn("pl-9 h-9 text-sm bg-background border shadow-sm", searchQuery && "pr-8")}
@@ -391,6 +395,7 @@ function App() {
           {searchQuery && (
             <button
               onClick={clearSearch}
+              aria-label="清空搜索"
               className="absolute right-2 top-1/2 -translate-y-1/2 w-5 h-5 flex items-center justify-center text-muted-foreground hover:text-foreground rounded-sm transition-colors z-10"
             >
               <Dismiss16Regular className="w-3.5 h-3.5" />

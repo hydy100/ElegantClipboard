@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, type ChangeEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, type ChangeEvent, type KeyboardEvent } from "react";
 import debounce from "lodash.debounce";
 import { useClipboardStore } from "@/stores/clipboard";
 
@@ -10,6 +10,7 @@ interface UseSearchDebounceOptions {
 }
 
 export function useSearchDebounce({ fetchItems, setSearchQuery }: UseSearchDebounceOptions) {
+  const composing = useRef(false);
   const debouncedSearch = useMemo(
     () => debounce(() => {
       fetchItems();
@@ -34,8 +35,24 @@ export function useSearchDebounce({ fetchItems, setSearchQuery }: UseSearchDebou
 
   const handleSearchChange = useCallback((e: ChangeEvent<HTMLInputElement>) => {
     setSearchQuery(e.target.value);
-    debouncedSearch();
+    if (!composing.current) debouncedSearch();
   }, [debouncedSearch, setSearchQuery]);
+
+  const onCompositionStart = () => {
+    composing.current = true;
+    debouncedSearch.cancel();
+  };
+
+  const onCompositionEnd = () => {
+    composing.current = false;
+    debouncedSearch();
+  };
+
+  const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === "Enter" && !composing.current && !event.nativeEvent.isComposing) {
+      debouncedSearch.flush();
+    }
+  };
 
   const clearSearch = useCallback(() => {
     debouncedSearch.cancel();
@@ -43,5 +60,5 @@ export function useSearchDebounce({ fetchItems, setSearchQuery }: UseSearchDebou
     fetchItems({ search: "" });
   }, [debouncedSearch, fetchItems, setSearchQuery]);
 
-  return { handleSearchChange, clearSearch };
+  return { handleSearchChange, clearSearch, onCompositionStart, onCompositionEnd, onSearchKeyDown };
 }
